@@ -2,7 +2,6 @@
 from pathlib import Path
 import os
 import subprocess
-import tempfile
 import zipfile
 
 member = os.environ["MEMBER"]
@@ -19,11 +18,10 @@ with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
     bundle.write("LICENSE")
     bundle.write("THIRD_PARTY_NOTICES.txt")
 
-with tempfile.TemporaryDirectory() as temp:
-    manifest = Path(temp) / "manifest.tsv"
-    manifest.write_text(
-        "asset\tmember\tformat\tarchitecture\n"
-        f"{archive.name}\t{member}\t{image_format}\t{architecture}\n",
-        encoding="utf-8",
-    )
-    subprocess.run([native, "check", manifest, dist], check=True)
+manifest = Path(os.environ.get("RUNNER_TEMP", "target")) / "packwitness-candidate.tsv"
+manifest.write_text(
+    "asset\tmember\tformat\tarchitecture\n"
+    f"{archive.name}\t{member}\t{image_format}\t{architecture}\n",
+    encoding="utf-8",
+)
+subprocess.run([native, "check", manifest, dist], check=True)

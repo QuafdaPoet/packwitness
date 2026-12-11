@@ -47,6 +47,11 @@ jobs:
         run: |
           cargo build --locked --release
           python scripts/package.py
+      - name: Test the composite action against the finished native package
+        uses: ./
+        with:
+          manifest: ${{ runner.temp }}/packwitness-candidate.tsv
+          asset-directory: dist
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: candidate-${{ matrix.id }}
@@ -107,8 +112,18 @@ jobs:
         run: |
           set -euo pipefail
           python scripts/release-assets.py verify dist
-          gh release create "$TAG" dist/* --target "$GITHUB_SHA" --draft --title "PackWitness $TAG" --notes-file docs/release-v0.1.0.md
+          ref_url="repos/$GH_REPO/git/ref/tags/$TAG"
+          if ! gh api "$ref_url" > /dev/null; then
+            gh api --method POST "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" > /dev/null
+          fi
+          verify_tag() {
+            test "$(gh api "$ref_url" --jq '[.object.type,.object.sha] | join(":")')" = "commit:$GITHUB_SHA"
+          }
+          verify_tag
+          gh release create "$TAG" dist/* --verify-tag --target "$GITHUB_SHA" --draft --title "PackWitness $TAG" --notes-file docs/release-v0.1.0.md
           gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100" |
             jq -e --arg tag "$TAG" '[.[][] | select(.tag_name == $tag)] | if length == 1 then .[0] else error("expected exactly one release") end' > "$RUNNER_TEMP/packwitness-release.json"
           python scripts/release-assets.py remote dist "$RUNNER_TEMP/packwitness-release.json" "$GITHUB_SHA" "$TAG"
+          verify_tag
           gh release edit "$TAG" --draft=false
+          verify_tag

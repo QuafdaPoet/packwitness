@@ -1,6 +1,6 @@
 # PackWitness
 
-**Catch the wrong binary before publishing the right-looking archive.** PackWitness checks the CPU architecture and executable format of the exact file inside your finished ZIP or tar.gz. It reads local bytes; it never extracts a file, runs a payload or contacts an API.
+**Release artifact verification: catch the wrong binary before publishing the right-looking archive.** PackWitness checks the CPU architecture and executable format of the exact file inside your finished ZIP or tar.gz. It reads local bytes; it never extracts a file, runs a payload or contacts an API.
 
 A checksum can faithfully identify an ARM64-labelled ZIP containing an x64 executable. PackWitness rejects it if you ask for ARM64. See the [OpenCode incident](https://github.com/anomalyco/opencode/issues/16813) for a real example of an architecture mismatch inside a distribution package; PackWitness does not currently inspect AppImage containers.
 
@@ -32,6 +32,36 @@ packwitness check release.tsv dist/
 ```
 
 A row may select a raw file with `-` in the member column. Archive names are basenames; member paths match exact case and bytes. Create tarballs with named paths, e.g. `tar -C staging -czf dist/tool.tar.gz tool`, not `tar -C staging -czf dist/tool.tar.gz .` (the latter creates `./tool`). For Python’s `tarfile`, choose `USTAR_FORMAT` explicitly; its default may emit PAX headers. Exit codes: **0** all declared rows matched; **1** a row is missing, unsupported or mismatched; **2** invalid invocation or manifest.
+
+## GitHub Actions
+
+The optional composite action builds PackWitness from its pinned source and
+checks staged assets. Use it in the collector job after acquiring the assets,
+before publishing. Your runner needs Bash (Git Bash on Windows), a trusted
+`rustup` with current stable already installed, a native linker, and access to
+the locked Cargo dependencies. The action does not download your release
+assets, require a GitHub token, or execute an inspected binary.
+
+```yaml
+permissions:
+  contents: read
+
+# In the collecting job's steps, after staging the finished archives:
+steps:
+  - name: Check finished artifacts
+    uses: QuafdaPoet/packwitness@FULL_COMMIT_SHA
+    with:
+      manifest: release.tsv
+      asset-directory: dist
+```
+
+Replace `FULL_COMMIT_SHA` with the 40-character commit you reviewed. Use a
+trusted manifest, not one copied from the archive. Both paths may be absolute
+or relative to the caller workspace. The action builds in a fresh directory
+under the separate runner temp area, with a fresh Cargo home. It rejects
+Cargo config files in the build directory and its ancestors rather than
+silently loading those settings. It is not a sandbox for untrusted runners,
+toolchains, job environment variables, or workflows.
 
 ## What this checks, and what it doesn't
 

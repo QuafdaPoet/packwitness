@@ -1,0 +1,45 @@
+name: Pinned Action consumer smoke
+on:
+  push:
+    branches: [verify/pinned-action-v0.1.1]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Stage the published Windows package
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          asset=packwitness-windows-x64.zip
+          base=https://github.com/QuafdaPoet/packwitness/releases/download/v0.1.1
+          curl -fsSL --retry 2 --max-time 40 "$base/$asset" -o "dist/$asset"
+          curl -fsSL --retry 2 --max-time 40 "$base/SHA256SUMS.txt" -o "$RUNNER_TEMP/checksums.txt"
+          awk '$2 == "packwitness-windows-x64.zip" {print}' "$RUNNER_TEMP/checksums.txt" > "$RUNNER_TEMP/windows-sha.txt"
+          test "$(wc -l < "$RUNNER_TEMP/windows-sha.txt")" -eq 1
+          (cd dist && sha256sum --strict -c "$RUNNER_TEMP/windows-sha.txt")
+          printf 'asset\tmember\tformat\tarchitecture\n%s\tpackwitness.exe\tpe\tx86_64\n' "$asset" > release.tsv
+      - name: Accept the declared Windows x64 package with a cold build
+        uses: QuafdaPoet/packwitness@bedd417e369d2b4f97425eb58b40031d0d8a92d0
+        with:
+          manifest: release.tsv
+          asset-directory: dist
+      - name: Change only the expected architecture
+        shell: bash
+        run: sed -i 's/x86_64$/aarch64/' release.tsv
+      - name: Require the same package to fail ARM64 verification
+        id: reject
+        continue-on-error: true
+        uses: QuafdaPoet/packwitness@bedd417e369d2b4f97425eb58b40031d0d8a92d0
+        with:
+          manifest: release.tsv
+          asset-directory: dist
+      - name: Require a failing negative control
+        if: always()
+        shell: bash
+        env:
+          NEGATIVE_OUTCOME: ${{ steps.reject.outcome }}
+        run: test "$NEGATIVE_OUTCOME" = failure

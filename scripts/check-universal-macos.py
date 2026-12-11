@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory() as tmp:
         thin.append(executable)
     universal = directory / "universal"
     subprocess.run(["lipo", "-create", *thin, "-output", universal], check=True)
-    subprocess.run(["lipo", "-verify_arch", "x86_64", "arm64", universal], check=True)
+    subprocess.run(["lipo", universal, "-verify_arch", "x86_64", "arm64"], check=True)
     manifest = directory / "contract.tsv"
     manifest.write_text(
         "asset\tmember\tformat\tarchitecture\n"
@@ -33,6 +33,8 @@ with tempfile.TemporaryDirectory() as tmp:
             raise SystemExit(f"Unexpected exit {run.returncode}: {run.stdout!r}, {run.stderr!r}")
         result = json.loads(run.stdout)["results"][0]
         actual = ["x86_64", "aarch64"] if expected == 0 else ["x86_64"]
-        if result["actual"]["architectures"] != actual:
+        if result["actual"]["architectures"] != actual or (
+            expected == 1 and result["error"]["code"] != "header_mismatch"
+        ):
             raise SystemExit(f"Unexpected report: {result!r}")
 print("Apple lipo ZIP matched both slices; thin substitute rejected")

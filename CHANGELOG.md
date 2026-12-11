@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1
+
+- Check two-slice x86_64 + aarch64 universal Mach-O, including exact slice ranges and inner headers.
+
 ## 0.1.0
 
 - Add a composite GitHub Action that checks staged assets.

@@ -1,6 +1,7 @@
 //! Bounded recognition of executable-image headers, not validation by an OS loader.
 use std::io::{self, Read};
 
+pub const MAX_UNIVERSAL_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_PE_OFFSET: u64 = 1024 * 1024;
 const MAX_MACH_COMMAND_BYTES: u64 = 1024 * 1024;
 
@@ -16,9 +17,8 @@ pub fn inspect<R: Read>(mut reader: R) -> Result<BinaryInfo, String> {
         [0x7f, b'E', b'L', b'F'] => ("elf", elf(reader)?),
         [b'M', b'Z', _, _] => ("pe", pe(reader)?),
         [0xcf, 0xfa, 0xed, 0xfe] => ("mach-o", mach(reader)?),
-        [0xca, 0xfe, 0xba, 0xbe | 0xbf] | [0xbe | 0xbf, 0xba, 0xfe, 0xca] => {
-            // Java class files also start with CAFEBABE. Do not claim positive recognition.
-            return Err("unsupported binary magic (possibly a universal Mach-O)".into());
+        [0xca, 0xfe, 0xba, width @ (0xbe | 0xbf)] => {
+            return universal(reader, width == 0xbf);
         }
         _ => return Err("unsupported binary magic".into()),
     };
@@ -94,9 +94,107 @@ fn pe(mut reader: impl Read) -> Result<&'static str, String> {
     Ok(arch)
 }
 
+#[derive(Clone, Copy)]
+struct Slice {
+    cpu: u32,
+    subtype: u32,
+    start: u64,
+    end: u64,
+}
+
+fn universal(mut reader: impl Read, fat64: bool) -> Result<BinaryInfo, String> {
+    // Apple's file format is big endian. Keep the exact supported slice set
+    // small and check the real inner header rather than trusting the table.
+    let count = u32::from_be_bytes(read(&mut reader, "universal Mach-O slice count")?);
+    if count != 2 {
+        return Err("universal Mach-O must have exactly two slices".into());
+    }
+    let mut position = 8 + if fat64 { 64 } else { 40 };
+    let mut pair = [
+        universal_slice(&mut reader, fat64)?,
+        universal_slice(&mut reader, fat64)?,
+    ];
+    pair.sort_unstable_by_key(|slice| slice.start);
+    if pair[0].cpu == pair[1].cpu {
+        return Err("duplicate CPU in universal Mach-O".into());
+    }
+    if pair[0].start < position || pair[0].end > pair[1].start {
+        return Err("universal Mach-O slices overlap the table or each other".into());
+    }
+    for slice in pair {
+        skip(
+            &mut reader,
+            slice.start - position,
+            "universal Mach-O slice gap",
+        )?;
+        let size = slice.end - slice.start;
+        let mut inner = (&mut reader).take(size);
+        if read::<4>(&mut inner, "universal Mach-O inner magic")? != [0xcf, 0xfa, 0xed, 0xfe] {
+            return Err("universal Mach-O slice is not a thin 64-bit Mach-O".into());
+        }
+        mach_header(&mut inner, Some((slice.cpu, slice.subtype)))?;
+        // Require that the declared ranges exist, even on streaming archive
+        // members. The advertised size alone is not evidence of readable bytes.
+        let remainder = inner.limit();
+        skip(&mut inner, remainder, "universal Mach-O slice payload")?;
+        position = slice.end;
+    }
+    Ok(BinaryInfo {
+        format: "mach-o",
+        architectures: vec!["x86_64", "aarch64"],
+    })
+}
+
+fn universal_slice(reader: &mut impl Read, fat64: bool) -> Result<Slice, String> {
+    let cpu = u32::from_be_bytes(read(reader, "universal Mach-O CPU type")?);
+    let subtype = u32::from_be_bytes(read(reader, "universal Mach-O CPU subtype")?);
+    if !matches!(cpu, 0x0100_0007 | 0x0100_000c) {
+        return Err("unsupported universal Mach-O CPU type".into());
+    }
+    let (start, size) = if fat64 {
+        (
+            u64::from_be_bytes(read(reader, "universal Mach-O offset")?),
+            u64::from_be_bytes(read(reader, "universal Mach-O size")?),
+        )
+    } else {
+        (
+            u64::from(u32::from_be_bytes(read(reader, "universal Mach-O offset")?)),
+            u64::from(u32::from_be_bytes(read(reader, "universal Mach-O size")?)),
+        )
+    };
+    let align = u32::from_be_bytes(read(reader, "universal Mach-O alignment")?);
+    if fat64 && read::<4>(reader, "universal Mach-O reserved field")? != [0; 4] {
+        return Err("universal Mach-O reserved field must be zero".into());
+    }
+    if align > 24 || start % (1 << align) != 0 {
+        return Err("invalid universal Mach-O slice alignment".into());
+    }
+    let end = start
+        .checked_add(size)
+        .filter(|end| *end <= MAX_UNIVERSAL_BYTES && size >= 32)
+        .ok_or("universal Mach-O slice range invalid or beyond 32 MiB inspection limit")?;
+    Ok(Slice {
+        cpu,
+        subtype,
+        start,
+        end,
+    })
+}
+
 fn mach(mut reader: impl Read) -> Result<&'static str, String> {
+    mach_header(&mut reader, None)
+}
+
+fn mach_header(
+    mut reader: impl Read,
+    expected: Option<(u32, u32)>,
+) -> Result<&'static str, String> {
     let hdr = read::<28>(&mut reader, "Mach-O 64-bit header")?;
-    let arch = match le32(&hdr, 0) {
+    let cpu = le32(&hdr, 0);
+    if expected.is_some_and(|pair| pair != (cpu, le32(&hdr, 4))) {
+        return Err("universal Mach-O slice CPU metadata disagrees with its inner header".into());
+    }
+    let arch = match cpu {
         0x0100_0007 => "x86_64",
         0x0100_000c => "aarch64",
         _ => return Err("unsupported Mach-O CPU type".into()),
@@ -174,6 +272,59 @@ mod tests {
         b[32] = 1; // only the size/alignment, not this command payload, is audited
         b[36] = 8;
         b
+    }
+
+    fn fixture_universal(fat64: bool) -> Vec<u8> {
+        let mut b = vec![0; 296];
+        b[..4].copy_from_slice(&[0xca, 0xfe, 0xba, if fat64 { 0xbf } else { 0xbe }]);
+        b[7] = 2;
+        let stride = if fat64 { 32 } else { 20 };
+        // Table order deliberately differs from on-disk slice order.
+        for (index, cpu, offset) in [(0, 0x0100_000c_u32, 256), (1, 0x0100_0007, 128)] {
+            let start = 8 + index * stride;
+            b[start..start + 4].copy_from_slice(&cpu.to_be_bytes());
+            let off = if fat64 { 8 } else { 4 };
+            b[start + 8 + off - 2..start + 8 + off].copy_from_slice(&(offset as u16).to_be_bytes());
+            b[start + 8 + off * 2 - 1] = 40;
+            b[start + 8 + off * 2 + 3] = 7;
+            b[offset..offset + 40].copy_from_slice(&fixture_mach(cpu));
+        }
+        b
+    }
+
+    #[test]
+    fn universal_checks_both_widths_and_all_prefixes() {
+        for fat64 in [false, true] {
+            let bytes = fixture_universal(fat64);
+            let info = inspect(&bytes[..]).unwrap();
+            assert_eq!(info.format, "mach-o");
+            assert_eq!(info.architectures, ["x86_64", "aarch64"]);
+            for n in 0..bytes.len() {
+                assert!(inspect(&bytes[..n]).is_err(), "accepted prefix {n}");
+            }
+        }
+    }
+
+    #[test]
+    fn universal_rejects_wrong_duplicate_overlap_and_unbounded_slices() {
+        let valid = fixture_universal(false);
+        let mut wrong = valid.clone();
+        wrong[256..296].copy_from_slice(&fixture_mach(0x0100_0007));
+        assert!(inspect(&wrong[..]).unwrap_err().contains("disagrees"));
+        let mut duplicate = valid.clone();
+        duplicate[8..12].copy_from_slice(&0x0100_0007_u32.to_be_bytes());
+        assert!(inspect(&duplicate[..]).unwrap_err().contains("duplicate"));
+        let mut overlap = valid.clone();
+        overlap[40..44].copy_from_slice(&200_u32.to_be_bytes());
+        assert!(inspect(&overlap[..]).unwrap_err().contains("overlap"));
+        let mut huge = valid;
+        huge[16..20].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert!(inspect(&huge[..]).unwrap_err().contains("alignment"));
+        let mut huge = fixture_universal(true);
+        huge[16..24].copy_from_slice(&((1_u64 << 63) - 128).to_be_bytes());
+        huge[24..32].copy_from_slice(&u64::MAX.to_be_bytes());
+        assert!(inspect(&huge[..]).unwrap_err().contains("range"));
+        assert!(inspect(&b"\xca\xfe\xba\xbe\0\0\0\x41"[..]).is_err());
     }
 
     #[test]

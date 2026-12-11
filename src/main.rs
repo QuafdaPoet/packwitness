@@ -150,7 +150,12 @@ fn run(args: &[OsString], out: &mut impl Write, err: &mut impl Write) -> io::Res
         let expected = (rule.format.as_str(), rule.architecture.as_str());
         let outcome = inspect_asset(&path, rule.member.as_deref());
         let matched = outcome.as_ref().is_ok_and(|actual| {
-            actual.format == expected.0 && actual.architectures.as_slice() == [expected.1]
+            actual.format == expected.0
+                && actual
+                    .architectures
+                    .iter()
+                    .copied()
+                    .eq(expected.1.split('+'))
         });
         failures += usize::from(!matched);
         if json_mode {

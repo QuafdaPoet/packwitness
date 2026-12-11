@@ -1,0 +1,66 @@
+name: CI and candidate packages
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            id: linux-x64
+            format: elf
+            arch: x86_64
+            member: packwitness
+          - os: windows-latest
+            id: windows-x64
+            format: pe
+            arch: x86_64
+            member: packwitness.exe
+          - os: macos-15
+            id: macos-arm64
+            format: mach-o
+            arch: aarch64
+            member: packwitness
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check Rust, lint and test
+        run: |
+          rustup show
+          cargo fmt --all --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked --all-targets
+      - name: Build and package candidate
+        env:
+          PLATFORM_ID: ${{ matrix.id }}
+          FORMAT: ${{ matrix.format }}
+          ARCH: ${{ matrix.arch }}
+          MEMBER: ${{ matrix.member }}
+        run: |
+          cargo build --locked --release
+          python scripts/package.py
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: candidate-${{ matrix.id }}
+          path: dist/*
+          if-no-files-found: error
+  matrix-contract:
+    runs-on: ubuntu-latest
+    needs: native
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: candidate-*
+          path: dist
+          merge-multiple: true
+      - run: cargo run --locked --release -- check release.tsv dist

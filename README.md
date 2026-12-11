@@ -1,2 +1,54 @@
-# packwitness
-Verify release artifacts by inspecting their actual contents, not just their filenames. Built in Rust.
+# PackWitness
+
+**Catch the wrong binary before publishing the right-looking archive.** PackWitness checks the CPU architecture and executable format of the exact file inside your finished ZIP or tar.gz. It reads local bytes; it never extracts a file, runs a payload or contacts an API.
+
+A checksum can faithfully identify an ARM64-labelled ZIP containing an x64 executable. PackWitness rejects it if you ask for ARM64. See the [OpenCode incident](https://github.com/anomalyco/opencode/issues/16813) for a real example of an architecture mismatch inside a distribution package; PackWitness does not currently inspect AppImage containers.
+
+See the [recorded terminal demo](docs/demo.cast), or replay it locally with
+`asciinema play docs/demo.cast`. It shows a valid ZIP pass and the same binary
+fail when packaged under the opposite CPU label.
+
+## Quick start
+
+With Git and current stable Rust installed, clone the source and run:
+
+```sh
+cargo install --locked --path .
+```
+
+Write a UTF-8, tab-separated `release.tsv`:
+
+```tsv
+asset	member	format	architecture
+tool-linux-x64.tar.gz	tool	elf	x86_64
+tool-windows-arm64.zip	tool.exe	pe	aarch64
+tool-macos-arm64.tar.gz	tool	mach-o	aarch64
+```
+
+Place finished archives in `dist/`. Run this in the collecting job, after uploading and downloading all the matrix artifacts but **before** publishing:
+
+```sh
+packwitness check release.tsv dist/
+```
+
+A row may select a raw file with `-` in the member column. Archive names are basenames; member paths match exact case and bytes. Create tarballs with named paths, e.g. `tar -C staging -czf dist/tool.tar.gz tool`, not `tar -C staging -czf dist/tool.tar.gz .` (the latter creates `./tool`). For Python’s `tarfile`, choose `USTAR_FORMAT` explicitly; its default may emit PAX headers. Exit codes: **0** all declared rows matched; **1** a row is missing, unsupported or mismatched; **2** invalid invocation or manifest.
+
+## What this checks, and what it doesn't
+
+- Formats supported: 64-bit ELF, PE32+ and thin Mach-O, each on x86_64 and aarch64. The check recognizes supported headers. It cannot tell Linux ELF from another OS in general, glibc from musl, minimum OS version, library compatibility, or whether a binary runs.
+- Archives supported: ordinary single-disk ZIP with stored or deflated members, and gzip-compressed TAR with ordinary canonical relative member names. ZIP64, split archives, universal Mach-O, GNU/PAX extension records and nested archives are not supported.
+- Missing declared rows, ambiguous selected members, non-regular selected files, unsupported inputs and budget overruns fail. Unlisted files are not checked. This is not archive-integrity verification: it does not checksum all payload bytes or prove a package is safe to extract. Keep the manifest trusted and the staging directory immutable during a check.
+- Build/release orchestrators like [DSR](https://github.com/Dicklesworthstone/doodlestein_self_releaser) validate binaries as part of a broader release flow. [ReleaseGuard](https://github.com/zhaoryder/releaseguard) is adjacent release linting. PackWitness focuses on a local explicit contract for **finished archive members**, without rebuilding or hosting credentials. Use [release attestations](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/verify-release-integrity) separately for provenance and a native smoke test for runtime checks.
+
+## Reproduce the benchmark
+
+```sh
+cargo build --locked --release
+python scripts/bench.py target/release/packwitness --runs 30
+```
+
+The script ZIPs the built checker and reports warmed wall-clock command latency, including process startup and compressed header read. It prints the tested executable checksum and archive size. It is not a cross-platform throughput benchmark.
+
+## Status
+
+Pre-release. See [CONTRIBUTING](CONTRIBUTING.md), [SECURITY](SECURITY.md) and the [changelog](CHANGELOG.md).

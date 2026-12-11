@@ -23,6 +23,7 @@ asset	member	format	architecture
 tool-linux-x64.tar.gz	tool	elf	x86_64
 tool-windows-arm64.zip	tool.exe	pe	aarch64
 tool-macos-arm64.tar.gz	tool	mach-o	aarch64
+tool-macos-universal.zip	tool	mach-o	x86_64+aarch64
 ```
 
 Place finished archives in `dist/`. Run this in the collecting job, after uploading and downloading all the matrix artifacts but **before** publishing:
@@ -91,8 +92,10 @@ a complete JSON document. Human output is unchanged without `--json`.
 
 ## What this checks, and what it doesn't
 
-- Formats supported: 64-bit ELF, PE32+ and thin Mach-O, each on x86_64 and aarch64. The check recognizes supported headers. It cannot tell Linux ELF from another OS in general, glibc from musl, minimum OS version, library compatibility, or whether a binary runs.
-- Archives supported: ordinary single-disk ZIP with stored or deflated members, and gzip-compressed TAR with ordinary canonical relative member names. ZIP64, split archives, universal Mach-O, GNU/PAX extension records and nested archives are not supported.
+For an [Apple universal binary](https://developer.apple.com/documentation/apple-silicon/building-a-universal-macos-binary), use `mach-o` and `x86_64+aarch64`. The check requires exactly these two CPU families and inspects both inner headers. A thin binary fails that contract, and a universal binary fails a single-architecture contract. The declared slice ranges must fit within the first 32 MiB of the member. This does not validate code signing, loader compatibility or behavior.
+
+- Formats supported: 64-bit ELF, PE32+ and Mach-O, each on x86_64 and aarch64. The check recognizes supported headers. It cannot tell Linux ELF from another OS in general, glibc from musl, minimum OS version, library compatibility, or whether a binary runs.
+- Archives supported: ordinary single-disk ZIP with stored or deflated members, and gzip-compressed TAR with ordinary canonical relative member names. ZIP64, split archives, GNU/PAX extension records and nested archives are not supported.
 - Missing declared rows, ambiguous selected members, non-regular selected files, unsupported inputs and budget overruns fail. Unlisted files are not checked. This is not archive-integrity verification: it does not checksum all payload bytes or prove a package is safe to extract. Keep the manifest trusted and the staging directory immutable during a check.
 - Build/release orchestrators like [DSR](https://github.com/Dicklesworthstone/doodlestein_self_releaser) validate binaries as part of a broader release flow. [ReleaseGuard](https://github.com/zhaoryder/releaseguard) is adjacent release linting. PackWitness focuses on a local explicit contract for **finished archive members**, without rebuilding or hosting credentials. Use [release attestations](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/verify-release-integrity) separately for provenance and a native smoke test for runtime checks.
 

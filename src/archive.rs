@@ -12,9 +12,9 @@ const MAX_ARCHIVE_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_TAR_EXPANDED_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_ENTRIES: usize = 8_192;
 const MAX_CENTRAL_DIRECTORY_BYTES: u64 = 2 * 1024 * 1024;
-// A PE header may begin at the 1 MiB limit and have a 64 KiB optional
-// header plus a section table. Keep this envelope above the parser bounds.
-const MAX_BINARY_PREFIX_BYTES: u64 = 1024 * 1024 + 72 * 1024;
+// Universal Mach-O checks both bounded ranges; thin headers keep their
+// smaller parser limits.
+const MAX_BINARY_PREFIX_BYTES: u64 = binary::MAX_UNIVERSAL_BYTES;
 
 type Inspection = Result<BinaryInfo, String>;
 

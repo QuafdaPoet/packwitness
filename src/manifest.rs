@@ -95,7 +95,8 @@ fn parse(input: &str) -> Result<Vec<Rule>, String> {
             ));
         }
         if !matches!(format, "elf" | "pe" | "mach-o")
-            || !matches!(architecture, "x86_64" | "aarch64")
+            || !(matches!(architecture, "x86_64" | "aarch64")
+                || (format == "mach-o" && architecture == "x86_64+aarch64"))
         {
             return Err(format!(
                 "line {} has an unsupported format or architecture",

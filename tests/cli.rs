@@ -264,3 +264,68 @@ fn json_usage_and_manifest_errors_have_no_rule_results() {
     let report = assert_json(&output, 2, "error");
     assert_eq!(report["error"]["code"], "invalid_asset_directory");
 }
+
+#[test]
+fn requires_exact_universal_set_for_raw_zip_and_tar() {
+    let dir = TempDir::new();
+    let mut payload = vec![0u8; 296];
+    payload[..8].copy_from_slice(b"\xca\xfe\xba\xbe\0\0\0\x02");
+    for (i, cpu, offset) in [(0, 0x0100_0007_u32, 128_usize), (1, 0x0100_000c, 256)] {
+        let record = 8 + i * 20;
+        payload[record..record + 4].copy_from_slice(&cpu.to_be_bytes());
+        payload[record + 8..record + 12].copy_from_slice(&(offset as u32).to_be_bytes());
+        payload[record + 15] = 40;
+        payload[record + 19] = 7;
+        payload[offset..offset + 4].copy_from_slice(&[0xcf, 0xfa, 0xed, 0xfe]);
+        payload[offset + 4..offset + 8].copy_from_slice(&cpu.to_le_bytes());
+        for (at, value) in [(12, 2), (16, 1), (20, 8), (32, 1), (36, 8)] {
+            payload[offset + at] = value;
+        }
+    }
+
+    fs::write(dir.0.join("both"), &payload).unwrap();
+    let mut zip = zip::ZipWriter::new(File::create(dir.0.join("both.zip")).unwrap());
+    zip.start_file(
+        "tool",
+        zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated),
+    )
+    .unwrap();
+    zip.write_all(&payload).unwrap();
+    zip.finish().unwrap();
+    let encoder = flate2::write::GzEncoder::new(
+        File::create(dir.0.join("both.tar.gz")).unwrap(),
+        flate2::Compression::fast(),
+    );
+    let mut tar = tar::Builder::new(encoder);
+    let mut header = tar::Header::new_ustar();
+    header.set_size(payload.len() as u64);
+    header.set_mode(0o755);
+    header.set_cksum();
+    tar.append_data(&mut header, "tool", payload.as_slice())
+        .unwrap();
+    tar.into_inner().unwrap().finish().unwrap();
+
+    let output = check(
+        &dir.0,
+        "both\t-\tmach-o\tx86_64+aarch64\nboth.zip\ttool\tmach-o\tx86_64+aarch64\nboth.tar.gz\ttool\tmach-o\tx86_64+aarch64\n",
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        check(&dir.0, "both\t-\tmach-o\taarch64\n").status.code(),
+        Some(1)
+    );
+    fs::write(dir.0.join("thin"), &payload[128..168]).unwrap();
+    assert_eq!(
+        check(&dir.0, "thin\t-\tmach-o\tx86_64+aarch64\n")
+            .status
+            .code(),
+        Some(1)
+    );
+    assert_eq!(
+        check(&dir.0, "both\t-\telf\tx86_64+aarch64\n")
+            .status
+            .code(),
+        Some(2)
+    );
+}

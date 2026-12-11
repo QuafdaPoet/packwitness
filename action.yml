@@ -1,0 +1,23 @@
+name: 'PackWitness'
+description: 'Check binary architecture and format inside finished release assets'
+inputs:
+  manifest:
+    description: 'Path to the UTF-8 TSV contract, relative to the workspace or absolute'
+    required: true
+  asset-directory:
+    description: 'Path to the staged assets, relative to the workspace or absolute'
+    required: true
+runs:
+  using: 'composite'
+  steps:
+    - name: Check staged release files
+      shell: bash
+      env:
+        PACKWITNESS_MANIFEST: ${{ inputs.manifest }}
+        PACKWITNESS_ASSET_DIRECTORY: ${{ inputs.asset-directory }}
+      run: |
+        action_dir="$GITHUB_ACTION_PATH"
+        if [[ "${RUNNER_OS:-}" == Windows ]]; then
+          action_dir="$(cygpath -u -- "$action_dir")"
+        fi
+        bash "$action_dir/scripts/verify-action.sh"

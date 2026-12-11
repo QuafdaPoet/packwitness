@@ -1,0 +1,131 @@
+name: CI and candidate packages
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            id: linux-x64
+            format: elf
+            arch: x86_64
+            member: packwitness
+          - os: windows-latest
+            id: windows-x64
+            format: pe
+            arch: x86_64
+            member: packwitness.exe
+          - os: macos-15
+            id: macos-arm64
+            format: mach-o
+            arch: aarch64
+            member: packwitness
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check Rust, lint and test
+        run: |
+          rustup show
+          cargo fmt --all --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked --all-targets
+      - name: Build and package candidate
+        env:
+          PLATFORM_ID: ${{ matrix.id }}
+          FORMAT: ${{ matrix.format }}
+          ARCH: ${{ matrix.arch }}
+          MEMBER: ${{ matrix.member }}
+        run: |
+          cargo build --locked --release
+          python scripts/package.py
+      - name: Test the composite action against the finished native package
+        uses: ./
+        with:
+          manifest: ${{ runner.temp }}/packwitness-candidate.tsv
+          asset-directory: dist
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: candidate-${{ matrix.id }}
+          path: dist/*
+          if-no-files-found: error
+  matrix-contract:
+    runs-on: ubuntu-latest
+    needs: native
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: candidate-*
+          path: dist
+          merge-multiple: true
+      - run: cargo run --locked --release -- check release.tsv dist
+      - name: Seal checked artifacts
+        run: python scripts/release-assets.py write dist
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: verified-release-files
+          path: dist/*
+          if-no-files-found: error
+  publish-v0-1-0:
+    if: github.repository == 'QuafdaPoet/packwitness' && github.ref == 'refs/heads/release/v0.1.0' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    needs: matrix-contract
+    permissions:
+      contents: write
+    concurrency:
+      group: publish-v0.1.0
+      cancel-in-progress: false
+    env:
+      TAG: v0.1.0
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Require the reviewed main commit and matching version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          python -c 'import os,tomllib; assert "v"+tomllib.load(open("Cargo.toml","rb"))["package"]["version"] == os.environ["TAG"]'
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: verified-release-files
+          path: dist
+      - name: Publish the verified packages
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python scripts/release-assets.py verify dist
+          ref_url="repos/$GH_REPO/git/ref/tags/$TAG"
+          if ! gh api "$ref_url" > /dev/null; then
+            gh api --method POST "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" > /dev/null
+          fi
+          verify_tag() {
+            test "$(gh api "$ref_url" --jq '[.object.type,.object.sha] | join(":")')" = "commit:$GITHUB_SHA"
+          }
+          verify_tag
+          gh release create "$TAG" dist/* --verify-tag --target "$GITHUB_SHA" --draft --title "PackWitness $TAG" --notes-file docs/release-v0.1.0.md
+          gh api --paginate "repos/$GH_REPO/releases?per_page=100" |
+            jq -se --arg tag "$TAG" '[.[][] | select(.tag_name == $tag)] | if length == 1 then .[0] else error("expected exactly one release") end' > "$RUNNER_TEMP/packwitness-release.json"
+          python scripts/release-assets.py remote dist "$RUNNER_TEMP/packwitness-release.json" "$TAG"
+          verify_tag
+          release_id="$(jq -er '.id | numbers' "$RUNNER_TEMP/packwitness-release.json")"
+          gh api --method PATCH "repos/$GH_REPO/releases/$release_id" -F draft=false |
+            jq -e --arg tag "$TAG" '.draft == false and .tag_name == $tag' > /dev/null
+          verify_tag

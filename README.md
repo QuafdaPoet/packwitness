@@ -1,2 +1,110 @@
-# packwitness
-Verify release artifacts by inspecting their actual contents, not just their filenames. Built in Rust.
+# PackWitness
+
+**Release artifact verification: catch the wrong binary before publishing the right-looking archive.** PackWitness checks the CPU architecture and executable format of the exact file inside your finished ZIP or tar.gz. It reads local bytes; it never extracts a file, runs a payload or contacts an API.
+
+A checksum can faithfully identify an ARM64-labelled ZIP containing an x64 executable. PackWitness rejects it if you ask for ARM64. See the [OpenCode incident](https://github.com/anomalyco/opencode/issues/16813) for a real example of an architecture mismatch inside a distribution package; PackWitness does not currently inspect AppImage containers.
+
+See the [recorded terminal demo](docs/demo.cast), or replay it locally with
+`asciinema play docs/demo.cast`. It shows a valid ZIP pass and the same binary
+fail when packaged under the opposite CPU label.
+
+## Quick start
+
+With Git and current stable Rust installed, clone the source and run:
+
+```sh
+cargo install --locked --path .
+```
+
+Write a UTF-8, tab-separated `release.tsv`:
+
+```tsv
+asset	member	format	architecture
+tool-linux-x64.tar.gz	tool	elf	x86_64
+tool-windows-arm64.zip	tool.exe	pe	aarch64
+tool-macos-arm64.tar.gz	tool	mach-o	aarch64
+```
+
+Place finished archives in `dist/`. Run this in the collecting job, after uploading and downloading all the matrix artifacts but **before** publishing:
+
+```sh
+packwitness check release.tsv dist/
+```
+
+A row may select a raw file with `-` in the member column. Archive names are basenames; member paths match exact case and bytes. Create tarballs with named paths, e.g. `tar -C staging -czf dist/tool.tar.gz tool`, not `tar -C staging -czf dist/tool.tar.gz .` (the latter creates `./tool`). For Python’s `tarfile`, choose `USTAR_FORMAT` explicitly; its default may emit PAX headers. Exit codes: **0** all declared rows matched; **1** a row is missing, unsupported or mismatched; **2** invalid invocation or manifest.
+
+## GitHub Actions
+
+The optional composite action builds PackWitness from its pinned source and
+checks staged assets. Use it in the collector job after acquiring the assets,
+before publishing. Your runner needs Bash (Git Bash on Windows), a trusted
+`rustup` with current stable already installed, a native linker, and access to
+the locked Cargo dependencies. The action does not download your release
+assets, require a GitHub token, or execute an inspected binary.
+
+```yaml
+permissions:
+  contents: read
+
+# In the collecting job's steps, after staging the finished archives:
+steps:
+  - name: Check finished artifacts
+    uses: QuafdaPoet/packwitness@FULL_COMMIT_SHA
+    with:
+      manifest: release.tsv
+      asset-directory: dist
+```
+
+Replace `FULL_COMMIT_SHA` with the 40-character commit you reviewed. Use a
+trusted manifest, not one copied from the archive. Both paths may be absolute
+or relative to the caller workspace. The action builds in a fresh directory
+under the separate runner temp area, with a fresh Cargo home. It rejects
+Cargo config files in the build directory and its ancestors rather than
+silently loading those settings. It is not a sandbox for untrusted runners,
+toolchains, job environment variables, or workflows.
+
+## Machine-readable output
+
+```sh
+packwitness check --json release.tsv dist/
+```
+
+For a check in JSON mode, stdout contains one JSON document (with a trailing
+newline), including when a rule fails or the manifest cannot be read. The exit
+codes stay the same. In schema version 1:
+
+- `outcome` is `"pass"` (0), `"fail"` (1), or `"error"` (2). An `"error"`
+  means no rules were checked.
+- `summary` contains integer counts `total`, `passed`, and `failed`.
+- `results` follows manifest order. Each row has `asset`, `member` (null for a
+  raw file), `status` (`"pass"` or `"fail"`), and `expected` with `format`
+  and `architecture`. `actual` contains `format` and `architectures` if a
+  header was recognized, including mismatches, or null otherwise.
+- Each row's `error` and the document's top-level `error` are null or an
+  object with `code` and `message`. Branch on `code`, not diagnostic text.
+  Row codes are `header_mismatch`, `inspection_failed`, `asset_not_found`,
+  `asset_not_regular_file`, and `asset_unreadable`. Top-level codes are
+  `invalid_invocation`, `invalid_manifest`, and `invalid_asset_directory`.
+
+If stdout itself fails (for example a closed pipe), PackWitness cannot promise
+a complete JSON document. Human output is unchanged without `--json`.
+
+## What this checks, and what it doesn't
+
+- Formats supported: 64-bit ELF, PE32+ and thin Mach-O, each on x86_64 and aarch64. The check recognizes supported headers. It cannot tell Linux ELF from another OS in general, glibc from musl, minimum OS version, library compatibility, or whether a binary runs.
+- Archives supported: ordinary single-disk ZIP with stored or deflated members, and gzip-compressed TAR with ordinary canonical relative member names. ZIP64, split archives, universal Mach-O, GNU/PAX extension records and nested archives are not supported.
+- Missing declared rows, ambiguous selected members, non-regular selected files, unsupported inputs and budget overruns fail. Unlisted files are not checked. This is not archive-integrity verification: it does not checksum all payload bytes or prove a package is safe to extract. Keep the manifest trusted and the staging directory immutable during a check.
+- Build/release orchestrators like [DSR](https://github.com/Dicklesworthstone/doodlestein_self_releaser) validate binaries as part of a broader release flow. [ReleaseGuard](https://github.com/zhaoryder/releaseguard) is adjacent release linting. PackWitness focuses on a local explicit contract for **finished archive members**, without rebuilding or hosting credentials. Use [release attestations](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/verify-release-integrity) separately for provenance and a native smoke test for runtime checks.
+
+## Reproduce the benchmark
+
+```sh
+cargo build --locked --release
+python scripts/bench.py target/release/packwitness --runs 30
+```
+
+The script ZIPs the built checker and reports warmed wall-clock command latency, including process startup and compressed header read. It prints the tested executable checksum and archive size. It is not a cross-platform throughput benchmark.
+
+## Status
+
+For prebuilt binaries, check [GitHub Releases](https://github.com/QuafdaPoet/packwitness/releases). See [CONTRIBUTING](CONTRIBUTING.md), [SECURITY](SECURITY.md) and the [changelog](CHANGELOG.md).

@@ -1,0 +1,4 @@
+asset	member	format	architecture
+packwitness-linux-x64.zip	packwitness	elf	x86_64
+packwitness-windows-x64.zip	packwitness.exe	pe	x86_64
+packwitness-macos-arm64.zip	packwitness	mach-o	aarch64

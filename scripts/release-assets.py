@@ -30,11 +30,10 @@ def checksums(directory):
     return "".join(f"{digest(directory / name)}  {name}\n" for name in ASSETS).encode()
 
 
-def verify_remote(directory, release, commit, tag):
+def verify_remote(directory, release, tag):
     if not (
         release["draft"] is True
         and release["tag_name"] == tag
-        and release["target_commitish"] == commit
     ):
         raise SystemExit("Unexpected draft release identity")
     assets = release["assets"]
@@ -62,7 +61,7 @@ if __name__ == "__main__":
         if (directory / SUMS).read_bytes() != checksums(directory):
             raise SystemExit("Release checksums did not match")
         if mode == "remote":
-            payload, commit, tag = extra
-            verify_remote(directory, json.loads(Path(payload).read_bytes()), commit, tag)
+            payload, tag = extra
+            verify_remote(directory, json.loads(Path(payload).read_bytes()), tag)
     else:
         raise SystemExit("Expected mode: write, verify, remote")

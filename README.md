@@ -63,6 +63,32 @@ Cargo config files in the build directory and its ancestors rather than
 silently loading those settings. It is not a sandbox for untrusted runners,
 toolchains, job environment variables, or workflows.
 
+## Machine-readable output
+
+```sh
+packwitness check --json release.tsv dist/
+```
+
+For a check in JSON mode, stdout contains one JSON document (with a trailing
+newline), including when a rule fails or the manifest cannot be read. The exit
+codes stay the same. In schema version 1:
+
+- `outcome` is `"pass"` (0), `"fail"` (1), or `"error"` (2). An `"error"`
+  means no rules were checked.
+- `summary` contains integer counts `total`, `passed`, and `failed`.
+- `results` follows manifest order. Each row has `asset`, `member` (null for a
+  raw file), `status` (`"pass"` or `"fail"`), and `expected` with `format`
+  and `architecture`. `actual` contains `format` and `architectures` if a
+  header was recognized, including mismatches, or null otherwise.
+- Each row's `error` and the document's top-level `error` are null or an
+  object with `code` and `message`. Branch on `code`, not diagnostic text.
+  Row codes are `header_mismatch`, `inspection_failed`, `asset_not_found`,
+  `asset_not_regular_file`, and `asset_unreadable`. Top-level codes are
+  `invalid_invocation`, `invalid_manifest`, and `invalid_asset_directory`.
+
+If stdout itself fails (for example a closed pipe), PackWitness cannot promise
+a complete JSON document. Human output is unchanged without `--json`.
+
 ## What this checks, and what it doesn't
 
 - Formats supported: 64-bit ELF, PE32+ and thin Mach-O, each on x86_64 and aarch64. The check recognizes supported headers. It cannot tell Linux ELF from another OS in general, glibc from musl, minimum OS version, library compatibility, or whether a binary runs.
@@ -81,4 +107,4 @@ The script ZIPs the built checker and reports warmed wall-clock command latency,
 
 ## Status
 
-Pre-release. See [CONTRIBUTING](CONTRIBUTING.md), [SECURITY](SECURITY.md) and the [changelog](CHANGELOG.md).
+For prebuilt binaries, check [GitHub Releases](https://github.com/QuafdaPoet/packwitness/releases). See [CONTRIBUTING](CONTRIBUTING.md), [SECURITY](SECURITY.md) and the [changelog](CHANGELOG.md).

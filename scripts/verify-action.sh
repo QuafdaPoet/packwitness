@@ -37,14 +37,10 @@ assets="$(caller_path "$PACKWITNESS_ASSET_DIRECTORY")"
 
 # Cargo searches the invocation directory and ancestors, not the manifest's
 # directory. Never start it in the caller checkout, including a symlink to it.
-case "$temp/" in
-    "$workspace/"*) die 'runner.temp must be outside the caller workspace' ;;
-esac
-build_dir="$(mktemp -d "$temp/packwitness.XXXXXXXX")"
-trap 'rm -rf -- "$build_dir"' EXIT
-cd -P -- "$build_dir"
-ancestor="$(pwd -P)"
+ancestor="$temp"
 while :; do
+    # File identity handles drive casing and other filesystem aliases.
+    [[ ! "$ancestor" -ef "$workspace" ]] || die 'runner.temp must be outside the caller workspace'
     for config in "${ancestor%/}/.cargo/config" "${ancestor%/}/.cargo/config.toml"; do
         [[ ! -e "$config" && ! -L "$config" ]] || die 'unexpected Cargo config in the build directory or an ancestor'
     done
@@ -52,6 +48,9 @@ while :; do
     ancestor="${ancestor%/*}"
     ancestor="${ancestor:-/}"
 done
+build_dir="$(mktemp -d "$temp/packwitness.XXXXXXXX")"
+trap 'rm -rf -- "$build_dir"' EXIT
+cd -P -- "$build_dir"
 
 # Use a clean Cargo home as well. The pinned action source, locked registry
 # dependencies, installed toolchain and runner remain trusted build inputs.

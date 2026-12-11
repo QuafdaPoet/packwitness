@@ -157,3 +157,110 @@ fn rejects_truncated_file() {
         Some(1)
     );
 }
+
+fn json_check(path: &Path, rows: &str) -> Output {
+    let manifest = path.join("manifest.tsv");
+    fs::write(&manifest, format!("{HEADER}{rows}")).unwrap();
+    Command::new(EXE)
+        .args(["check", "--json"])
+        .arg(manifest)
+        .arg(path)
+        .output()
+        .unwrap()
+}
+
+fn assert_json(output: &Output, code: u8, outcome: &str) -> serde_json::Value {
+    assert_eq!(output.status.code(), Some(i32::from(code)), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    // from_slice rejects any second document or non-whitespace after the first.
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["outcome"], outcome);
+    assert_eq!(
+        output.stdout.iter().filter(|&&byte| byte == b'\n').count(),
+        1
+    );
+    report
+}
+
+#[test]
+fn json_success_contains_the_typed_header_and_summary() {
+    let dir = TempDir::new();
+    fs::copy(EXE, dir.0.join("raw.bin")).unwrap();
+    let fmt = format();
+    let arch = std::env::consts::ARCH;
+    let output = json_check(&dir.0, &format!("raw.bin\t-\t{fmt}\t{arch}\n"));
+    assert_eq!(
+        assert_json(&output, 0, "pass"),
+        serde_json::json!({
+            "schema_version": 1,
+            "outcome": "pass",
+            "summary": { "total": 1, "passed": 1, "failed": 0 },
+            "results": [{
+                "asset": "raw.bin", "member": null, "status": "pass",
+                "expected": { "format": fmt, "architecture": arch },
+                "actual": { "format": fmt, "architectures": [arch] }, "error": null,
+            }],
+            "error": null,
+        })
+    );
+}
+
+#[test]
+fn json_failures_keep_row_order_and_distinguish_missing_from_mismatch() {
+    let dir = TempDir::new();
+    zip(&dir.0.join("release.zip"), "bin/app");
+    let fmt = format();
+    let arch = std::env::consts::ARCH;
+    let other = if arch == "x86_64" {
+        "aarch64"
+    } else {
+        "x86_64"
+    };
+    let rows = format!(
+        "release.zip\tbin/app\t{fmt}\t{other}\nmissing.exe\t-\tpe\tx86_64\nrelease.zip\tother\t{fmt}\t{arch}\n"
+    );
+    let report = assert_json(&json_check(&dir.0, &rows), 1, "fail");
+    assert_eq!(
+        report["summary"],
+        serde_json::json!({"total":3,"passed":0,"failed":3})
+    );
+    assert_eq!(report["results"][0]["member"], "bin/app");
+    assert_eq!(report["results"][0]["expected"]["architecture"], other);
+    assert_eq!(report["results"][0]["actual"]["architectures"][0], arch);
+    assert_eq!(report["results"][0]["error"]["code"], "header_mismatch");
+    assert_eq!(report["results"][1]["asset"], "missing.exe");
+    assert!(report["results"][1]["actual"].is_null());
+    assert_eq!(report["results"][1]["error"]["code"], "asset_not_found");
+    assert_eq!(report["results"][2]["error"]["code"], "inspection_failed");
+    assert!(report["error"].is_null());
+}
+
+#[test]
+fn json_usage_and_manifest_errors_have_no_rule_results() {
+    let output = Command::new(EXE)
+        .args(["check", "--json"])
+        .output()
+        .unwrap();
+    let report = assert_json(&output, 2, "error");
+    assert_eq!(report["error"]["code"], "invalid_invocation");
+    assert_eq!(report["summary"]["total"], 0);
+    assert_eq!(report["results"], serde_json::json!([]));
+
+    let dir = TempDir::new();
+    let output = json_check(&dir.0, "asset.zip\t../outside\telf\tx86_64\n");
+    let report = assert_json(&output, 2, "error");
+    assert_eq!(report["error"]["code"], "invalid_manifest");
+
+    let manifest = dir.0.join("manifest.tsv");
+    fs::write(&manifest, format!("{HEADER}asset\t-\telf\tx86_64\n")).unwrap();
+    let output = Command::new(EXE)
+        .arg("check")
+        .arg(manifest)
+        .arg(dir.0.join("missing"))
+        .arg("--json")
+        .output()
+        .unwrap();
+    let report = assert_json(&output, 2, "error");
+    assert_eq!(report["error"]["code"], "invalid_asset_directory");
+}

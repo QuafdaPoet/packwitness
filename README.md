@@ -2,15 +2,20 @@
 
 **Release artifact verification: catch the wrong binary before publishing the right-looking archive.** PackWitness checks the CPU architecture and executable format of the exact file inside your finished ZIP or tar.gz. It reads local bytes; it never extracts a file, runs a payload or contacts an API.
 
-A checksum can faithfully identify an ARM64-labelled ZIP containing an x64 executable. PackWitness rejects it if you ask for ARM64. See the [OpenCode incident](https://github.com/anomalyco/opencode/issues/16813) for a real example of an architecture mismatch inside a distribution package; PackWitness does not currently inspect AppImage containers.
+From the [recorded demo](docs/demo.cast):
 
-See the [recorded terminal demo](docs/demo.cast), or replay it locally with
-`asciinema play docs/demo.cast`. It shows a valid ZIP pass and the same binary
-fail when packaged under the opposite CPU label.
+```text
+PASS ("tool-x86_64.zip", Some("tool")): elf x86_64
+FAIL ("tool-aarch64.zip", Some("tool")): expected elf aarch64, detected elf ["x86_64"]
+```
+
+A checksum can faithfully identify an ARM64-labelled ZIP containing an x64 executable. PackWitness rejects it if you ask for ARM64. See the [OpenCode incident](https://github.com/anomalyco/opencode/issues/16813) for a real example of an architecture mismatch inside a distribution package; PackWitness does not currently inspect AppImage containers.
 
 ## Quick start
 
-With Git and current stable Rust installed, clone the source and run:
+[Download a prebuilt ZIP](https://github.com/QuafdaPoet/packwitness/releases/latest) for Windows x64, Linux x64, or macOS ARM64. Verify it against `SHA256SUMS.txt` from the same release, then unpack it. Use the executable by path if it isn't on your `PATH` (for example, `./packwitness` or `.\packwitness.exe` on Windows).
+
+To build from source instead, clone the repository and run with current stable Rust:
 
 ```sh
 cargo install --locked --path .
@@ -50,13 +55,13 @@ permissions:
 # In the collecting job's steps, after staging the finished archives:
 steps:
   - name: Check finished artifacts
-    uses: QuafdaPoet/packwitness@FULL_COMMIT_SHA
+    uses: QuafdaPoet/packwitness@bedd417e369d2b4f97425eb58b40031d0d8a92d0 # v0.1.1
     with:
       manifest: release.tsv
       asset-directory: dist
 ```
 
-Replace `FULL_COMMIT_SHA` with the 40-character commit you reviewed. Use a
+When upgrading the action, pin the full commit SHA you reviewed. Use a
 trusted manifest, not one copied from the archive. Both paths may be absolute
 or relative to the caller workspace. The action builds in a fresh directory
 under the separate runner temp area, with a fresh Cargo home. It rejects
@@ -108,6 +113,6 @@ python scripts/bench.py target/release/packwitness --runs 30
 
 The script ZIPs the built checker and reports warmed wall-clock command latency, including process startup and compressed header read. It prints the tested executable checksum and archive size. It is not a cross-platform throughput benchmark.
 
-## Status
+## Project links
 
-For prebuilt binaries, check [GitHub Releases](https://github.com/QuafdaPoet/packwitness/releases). See [CONTRIBUTING](CONTRIBUTING.md), [SECURITY](SECURITY.md) and the [changelog](CHANGELOG.md).
+See [CONTRIBUTING](CONTRIBUTING.md), [SECURITY](SECURITY.md) and the [changelog](CHANGELOG.md).

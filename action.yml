@@ -7,6 +7,12 @@ inputs:
   asset-directory:
     description: 'Path to the staged assets, relative to the workspace or absolute'
     required: true
+  strict-inventory:
+    description: 'Reject undeclared top-level staging entries (true or false)'
+    default: 'false'
+  companions:
+    description: 'Newline-separated, required non-binary staging filenames (strict inventory only)'
+    required: false
 runs:
   using: 'composite'
   steps:
@@ -14,6 +20,8 @@ runs:
       shell: bash
       env:
         PACKWITNESS_MANIFEST: ${{ inputs.manifest }}
+        PACKWITNESS_STRICT_INVENTORY: ${{ inputs.strict-inventory }}
+        PACKWITNESS_COMPANIONS: ${{ inputs.companions }}
         PACKWITNESS_ASSET_DIRECTORY: ${{ inputs.asset-directory }}
       run: |
         action_dir="$GITHUB_ACTION_PATH"

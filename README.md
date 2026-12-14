@@ -39,6 +39,34 @@ packwitness check release.tsv dist/
 
 A row may select a raw file with `-` in the member column. Archive names are basenames; member paths match exact case and bytes. Create tarballs with named paths, e.g. `tar -C staging -czf dist/tool.tar.gz tool`, not `tar -C staging -czf dist/tool.tar.gz .` (the latter creates `./tool`). For Python’s `tarfile`, choose `USTAR_FORMAT` explicitly; its default may emit PAX headers. Exit codes: **0** all declared rows matched; **1** a row is missing, unsupported or mismatched; **2** invalid invocation or manifest.
 
+## Strict staging inventory
+
+Use this opt-in check before uploading a whole staging directory:
+
+```sh
+packwitness check --strict-inventory --companion=SHA256SUMS.txt release.tsv dist/
+```
+
+The top level must contain exactly the declared asset basenames plus any
+required `--companion=NAME` files (repeat for additional names). Multiple
+member rules for one archive count once. Names are compared exactly, and
+directories, symlinks, missing entries and extras fail. Files are not followed
+or read by the inventory scan; it does not verify the contents of companions.
+Keep the trusted TSV outside the staging directory. The scan is limited to
+1,024 entries and fails closed if it cannot complete.
+
+In the composite Action at a revision containing this feature, set
+`strict-inventory: 'true'` and optionally `companions` to a newline-separated
+list of required filenames. The older SHA pinned in the example below does not
+yet offer these inputs.
+
+Strict JSON reports add an `inventory` object with `status`, `expected` (the
+number of unique expected names), and `errors` (each with `code`, `message`
+and `name`, or a null name for scan-wide errors). Row counts remain binary
+checks only; an inventory failure gives overall `fail` and exit 1 even if
+every binary row passed. A declaration with duplicate companion names or
+inconsistent asset casing is an `invalid_inventory` invocation error (exit 2).
+
 ## GitHub Actions
 
 The optional composite action builds PackWitness from its pinned source and
@@ -90,10 +118,10 @@ codes stay the same. In schema version 1:
   object with `code` and `message`. Branch on `code`, not diagnostic text.
   Row codes are `header_mismatch`, `inspection_failed`, `asset_not_found`,
   `asset_not_regular_file`, and `asset_unreadable`. Top-level codes are
-  `invalid_invocation`, `invalid_manifest`, and `invalid_asset_directory`.
+  `invalid_invocation`, `invalid_manifest`, `invalid_asset_directory`, and `invalid_inventory` (strict mode only).
 
 If stdout itself fails (for example a closed pipe), PackWitness cannot promise
-a complete JSON document. Human output is unchanged without `--json`.
+a complete JSON document. Human output is unchanged when neither option is enabled.
 
 ## What this checks, and what it doesn't
 
@@ -101,7 +129,7 @@ For an [Apple universal binary](https://developer.apple.com/documentation/apple-
 
 - Formats supported: 64-bit ELF, PE32+ and Mach-O, each on x86_64 and aarch64. The check recognizes supported headers. It cannot tell Linux ELF from another OS in general, glibc from musl, minimum OS version, library compatibility, or whether a binary runs.
 - Archives supported: ordinary single-disk ZIP with stored or deflated members, and gzip-compressed TAR with ordinary canonical relative member names. ZIP64, split archives, GNU/PAX extension records and nested archives are not supported.
-- Missing declared rows, ambiguous selected members, non-regular selected files, unsupported inputs and budget overruns fail. Unlisted files are not checked. This is not archive-integrity verification: it does not checksum all payload bytes or prove a package is safe to extract. Keep the manifest trusted and the staging directory immutable during a check.
+- Missing declared rows, ambiguous selected members, non-regular selected files, unsupported inputs and budget overruns fail. Unlisted files are not checked unless you opt into [strict inventory](#strict-staging-inventory). This is not archive-integrity verification: it does not checksum all payload bytes or prove a package is safe to extract. Keep the manifest trusted and the staging directory immutable during a check.
 - Build/release orchestrators like [DSR](https://github.com/Dicklesworthstone/doodlestein_self_releaser) validate binaries as part of a broader release flow. [ReleaseGuard](https://github.com/zhaoryder/releaseguard) is adjacent release linting. PackWitness focuses on a local explicit contract for **finished archive members**, without rebuilding or hosting credentials. Use [release attestations](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/verify-release-integrity) separately for provenance and a native smoke test for runtime checks.
 
 ## Reproduce the benchmark

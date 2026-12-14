@@ -27,6 +27,18 @@ caller_path() {
 
 [[ -n "${PACKWITNESS_MANIFEST:-}" ]] || die 'manifest input is required'
 [[ -n "${PACKWITNESS_ASSET_DIRECTORY:-}" ]] || die 'asset-directory input is required'
+options=()
+case "${PACKWITNESS_STRICT_INVENTORY-false}" in
+    true) options+=(--strict-inventory) ;;
+    false)
+        [[ -z "${PACKWITNESS_COMPANIONS:-}" ]] || die 'companions requires strict-inventory: true'
+        ;;
+    *) die 'strict-inventory must be true or false' ;;
+esac
+while IFS= read -r name; do
+    name="${name%$'\r'}"
+    [[ -z "$name" ]] || options+=("--companion=$name")
+done <<< "${PACKWITNESS_COMPANIONS:-}"
 workspace="$(cd -P -- "$(platform_path "${GITHUB_WORKSPACE:?GITHUB_WORKSPACE is required}")" && pwd -P)"
 temp="$(cd -P -- "$(platform_path "${RUNNER_TEMP:?RUNNER_TEMP is required}")" && pwd -P)"
 action_dir="$(cd -P -- "$(platform_path "${GITHUB_ACTION_PATH:?GITHUB_ACTION_PATH is required}")" && pwd -P)"
@@ -60,4 +72,4 @@ binary="$build_dir/target/release/packwitness"
 if [[ "${RUNNER_OS:-}" == Windows ]]; then
     binary="$binary.exe"
 fi
-"$binary" check "$manifest" "$assets"
+"$binary" check "${options[@]}" "$manifest" "$assets"

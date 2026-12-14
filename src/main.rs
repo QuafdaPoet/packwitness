@@ -1,17 +1,18 @@
 mod archive;
 mod binary;
+mod inventory;
 mod manifest;
 
 use serde_json::{Value, json};
 use std::{
     env,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     io::{self, Write},
     path::Path,
     process::ExitCode,
 };
 
-const HELP: &str = "packwitness check [--json] <manifest.tsv> <asset-directory>\n\nCheck binary headers in finished release assets without running or extracting them.\nExit status: 0 matched, 1 asset check failed, 2 usage or manifest error.";
+const HELP: &str = "packwitness check [--json] [--strict-inventory] [--companion=NAME]... <manifest.tsv> <asset-directory>\n\nCheck binary headers in finished release assets without running or extracting them.\nExit status: 0 matched, 1 asset check failed, 2 usage or manifest error.";
 
 struct Diagnostic {
     code: &'static str,
@@ -38,22 +39,23 @@ fn report(
     failed: usize,
     results: Vec<Value>,
     error: Option<&Diagnostic>,
+    inventory: Option<&inventory::InventoryReport>,
 ) -> io::Result<()> {
-    serde_json::to_writer(
-        &mut *out,
-        &json!({
-            "schema_version": 1,
-            "outcome": outcome,
-            "summary": {
-                "total": passed + failed,
-                "passed": passed,
-                "failed": failed,
-            },
-            "results": results,
-            "error": error.map(Diagnostic::json),
-        }),
-    )
-    .map_err(io::Error::other)?;
+    let mut value = json!({
+        "schema_version": 1,
+        "outcome": outcome,
+        "summary": {
+            "total": passed + failed,
+            "passed": passed,
+            "failed": failed,
+        },
+        "results": results,
+        "error": error.map(Diagnostic::json),
+    });
+    if let Some(inventory) = inventory {
+        value["inventory"] = inventory.json();
+    }
+    serde_json::to_writer(&mut *out, &value).map_err(io::Error::other)?;
     writeln!(out)
 }
 
@@ -64,7 +66,7 @@ fn invocation_error(
     error: Diagnostic,
 ) -> io::Result<u8> {
     if json_mode {
-        report(out, "error", 0, 0, Vec::new(), Some(&error))?;
+        report(out, "error", 0, 0, Vec::new(), Some(&error), None)?;
     } else {
         writeln!(err, "{}", error.message)?;
     }
@@ -90,6 +92,56 @@ fn inspect_asset(path: &Path, member: Option<&str>) -> Result<binary::BinaryInfo
     }
 }
 
+struct Options<'a> {
+    strict: bool,
+    json: bool,
+    companions: Vec<String>,
+    manifest: &'a OsStr,
+    root: &'a OsStr,
+}
+
+fn prefixed_options(args: &[OsString], tail_json: bool) -> Option<Options<'_>> {
+    let [flags @ .., manifest, root] = args else {
+        return None;
+    };
+    let mut options = Options {
+        strict: false,
+        json: tail_json,
+        companions: Vec::new(),
+        manifest,
+        root,
+    };
+    for flag in flags {
+        match flag.to_str()? {
+            "--json" if !options.json => options.json = true,
+            "--strict-inventory" if !options.strict => options.strict = true,
+            flag if flag.starts_with("--companion=") => {
+                let name = flag.strip_prefix("--companion=")?;
+                if !manifest::safe_component(name) || options.companions.len() >= 128 {
+                    return None;
+                }
+                options.companions.push(name.to_owned());
+            }
+            _ => return None,
+        }
+    }
+    (options.strict || options.companions.is_empty()).then_some(options)
+}
+
+fn options(args: &[OsString]) -> Option<Options<'_>> {
+    // Preserve the original leading --json priority and positional path slots.
+    match args {
+        [first, _] if first == "--json" => None,
+        [first, _, _] if first == "--json" => prefixed_options(args, false),
+        [_, _, last] if last == "--json" => prefixed_options(&args[..2], true),
+        _ => prefixed_options(args, false).or_else(|| {
+            (args.len() >= 4 && args.last().is_some_and(|arg| arg == "--json"))
+                .then(|| prefixed_options(&args[..args.len() - 1], true))
+                .flatten()
+        }),
+    }
+}
+
 fn run(args: &[OsString], out: &mut impl Write, err: &mut impl Write) -> io::Result<u8> {
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
         writeln!(out, "{HELP}")?;
@@ -99,15 +151,23 @@ fn run(args: &[OsString], out: &mut impl Write, err: &mut impl Write) -> io::Res
         writeln!(out, "packwitness {}", env!("CARGO_PKG_VERSION"))?;
         return Ok(0);
     }
-    let (json_mode, operands) = match args {
-        [command, flag, operands @ ..] if command == "check" && flag == "--json" => {
-            (true, operands)
-        }
-        [command, _, _, flag] if command == "check" && flag == "--json" => (true, &args[1..3]),
-        [command, operands @ ..] if command == "check" => (false, operands),
-        _ => (false, &[][..]),
-    };
-    let [manifest, root] = operands else {
+    let args = args.strip_prefix(&[OsString::from("check")]);
+    let json_mode = args.is_some_and(|args| {
+        args.first().is_some_and(|arg| arg == "--json")
+            || (args.len() >= 3 && args.last().is_some_and(|arg| arg == "--json"))
+            || args
+                .iter()
+                .take(args.len().saturating_sub(2))
+                .any(|arg| arg == "--json")
+    });
+    let Some(Options {
+        strict,
+        json: report_json,
+        companions,
+        manifest,
+        root,
+    }) = args.and_then(options)
+    else {
         return invocation_error(
             out,
             err,
@@ -115,6 +175,7 @@ fn run(args: &[OsString], out: &mut impl Write, err: &mut impl Write) -> io::Res
             Diagnostic::new("invalid_invocation", HELP),
         );
     };
+    let json_mode = report_json;
     let plan = match manifest::load(Path::new(manifest)) {
         Ok(plan) => plan,
         Err(error) => {
@@ -142,6 +203,21 @@ fn run(args: &[OsString], out: &mut impl Write, err: &mut impl Write) -> io::Res
             ),
         );
     }
+    let inventory = if strict {
+        match inventory::Inventory::new(&plan, &companions) {
+            Ok(inventory) => Some(inventory.check(root)),
+            Err(error) => {
+                return invocation_error(
+                    out,
+                    err,
+                    json_mode,
+                    Diagnostic::new("invalid_inventory", error),
+                );
+            }
+        }
+    } else {
+        None
+    };
     let mut failures = 0;
     let mut results = Vec::new();
     for rule in &plan {
@@ -198,14 +274,16 @@ fn run(args: &[OsString], out: &mut impl Write, err: &mut impl Write) -> io::Res
             }
         }
     }
+    let passed = failures == 0 && inventory.as_ref().is_none_or(|i| i.passed());
     if json_mode {
         report(
             out,
-            if failures == 0 { "pass" } else { "fail" },
+            if passed { "pass" } else { "fail" },
             plan.len() - failures,
             failures,
             results,
             None,
+            inventory.as_ref(),
         )?;
     } else {
         writeln!(
@@ -215,7 +293,19 @@ fn run(args: &[OsString], out: &mut impl Write, err: &mut impl Write) -> io::Res
             plan.len()
         )?;
     }
-    Ok(u8::from(failures != 0))
+    if !json_mode && let Some(inventory) = inventory {
+        if inventory.passed() {
+            writeln!(out, "PASS exact staging inventory")?;
+        } else {
+            for (name, error) in inventory.errors {
+                match name {
+                    Some(name) => writeln!(err, "FAIL inventory {name:?}: {}", error.message)?,
+                    None => writeln!(err, "FAIL inventory: {}", error.message)?,
+                }
+            }
+        }
+    }
+    Ok(u8::from(!passed))
 }
 
 fn main() -> ExitCode {

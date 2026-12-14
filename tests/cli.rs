@@ -329,3 +329,137 @@ fn requires_exact_universal_set_for_raw_zip_and_tar() {
         Some(2)
     );
 }
+
+#[test]
+fn strict_inventory_is_opt_in_and_companions_are_required() {
+    let dir = TempDir::new();
+    let stage = dir.0.join("dist");
+    fs::create_dir(&stage).unwrap();
+    fs::copy(EXE, stage.join("app")).unwrap();
+    fs::write(stage.join("SHA256SUMS.txt"), "not parsed").unwrap();
+    let manifest = dir.0.join("manifest.tsv");
+    fs::write(
+        &manifest,
+        format!("{HEADER}app\t-\t{}\t{}\n", format(), std::env::consts::ARCH),
+    )
+    .unwrap();
+    let run = |opts: &[&str]| {
+        let output = Command::new(EXE)
+            .args(["check", "--json"])
+            .args(opts)
+            .arg(&manifest)
+            .arg(&stage)
+            .output()
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        (output.status.code(), report)
+    };
+
+    let (code, legacy) = run(&[]);
+    assert_eq!(code, Some(0));
+    assert!(legacy.get("inventory").is_none());
+
+    let opts = ["--strict-inventory", "--companion=SHA256SUMS.txt"];
+    let (code, exact) = run(&opts);
+    assert_eq!(code, Some(0), "{exact}");
+    assert_eq!(exact["inventory"]["expected"], 2);
+    assert_eq!(exact["inventory"]["status"], "pass");
+
+    fs::write(stage.join("extra.zip"), "not an archive").unwrap();
+    let (code, extra) = run(&opts);
+    assert_eq!(code, Some(1));
+    assert_eq!(extra["summary"]["passed"], 1);
+    assert_eq!(extra["inventory"]["errors"][0]["code"], "unlisted_entry");
+    assert_eq!(extra["inventory"]["errors"][0]["name"], "extra.zip");
+
+    fs::remove_file(stage.join("extra.zip")).unwrap();
+    fs::remove_file(stage.join("SHA256SUMS.txt")).unwrap();
+    let (code, missing) = run(&opts);
+    assert_eq!(code, Some(1));
+    assert_eq!(missing["inventory"]["errors"][0]["code"], "missing_entry");
+
+    fs::create_dir(stage.join("SHA256SUMS.txt")).unwrap();
+    let (code, nonregular) = run(&opts);
+    assert_eq!(code, Some(1));
+    assert_eq!(
+        nonregular["inventory"]["errors"][0]["code"],
+        "nonregular_entry"
+    );
+
+    let (code, bad) = run(&["--strict-inventory", "--companion=../bad"]);
+    assert_eq!(code, Some(2));
+    assert_eq!(bad["error"]["code"], "invalid_invocation");
+}
+
+#[test]
+fn strict_inventory_deduplicates_member_rows_but_rejects_case_aliases() {
+    let dir = TempDir::new();
+    let stage = dir.0.join("dist");
+    fs::create_dir(&stage).unwrap();
+    let zip_path = stage.join("release.zip");
+    let mut bundle = zip::ZipWriter::new(File::create(zip_path).unwrap());
+    let options = zip::write::SimpleFileOptions::default();
+    for member in ["app", "helper"] {
+        bundle.start_file(member, options).unwrap();
+        io::copy(&mut File::open(EXE).unwrap(), &mut bundle).unwrap();
+    }
+    bundle.finish().unwrap();
+    let manifest = dir.0.join("manifest.tsv");
+    let (fmt, arch) = (format(), std::env::consts::ARCH);
+    let run = |second_asset| {
+        fs::write(
+            &manifest,
+            format!(
+                "{HEADER}release.zip\tapp\t{fmt}\t{arch}\n{second_asset}\thelper\t{fmt}\t{arch}\n"
+            ),
+        )
+        .unwrap();
+        let output = Command::new(EXE)
+            .args(["check", "--strict-inventory"])
+            .arg(&manifest)
+            .arg(&stage)
+            .arg("--json")
+            .output()
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        (output.status.code(), report)
+    };
+    let (code, result) = run("release.zip");
+    assert_eq!(code, Some(0), "{result}");
+    assert_eq!(result["summary"]["passed"], 2);
+    assert_eq!(result["inventory"]["expected"], 1);
+    let (code, result) = run("RELEASE.ZIP");
+    assert_eq!(code, Some(2), "{result}");
+    assert_eq!(result["error"]["code"], "invalid_inventory");
+}
+
+#[test]
+fn old_command_shapes_keep_flag_like_paths() {
+    let dir = TempDir::new();
+    fs::write(
+        dir.0.join("manifest.tsv"),
+        format!("{HEADER}app\t-\t{}\t{}\n", format(), std::env::consts::ARCH),
+    )
+    .unwrap();
+    for name in ["--json", "--strict-inventory", "--companion=distribution"] {
+        let stage = dir.0.join(name);
+        fs::create_dir(&stage).unwrap();
+        fs::copy(EXE, stage.join("app")).unwrap();
+        let output = Command::new(EXE)
+            .current_dir(&dir.0)
+            .args(["check", "manifest.tsv", name])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{name}: {output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1/1 rules matched"));
+    }
+    let output = Command::new(EXE)
+        .current_dir(&dir.0)
+        .args(["check", "--json", "manifest.tsv", "--json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["outcome"], "pass");
+    assert!(json.get("inventory").is_none());
+}

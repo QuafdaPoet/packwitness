@@ -55,6 +55,7 @@ jobs:
         with:
           manifest: ${{ runner.temp }}/packwitness-candidate.tsv
           asset-directory: dist
+          strict-inventory: 'true'
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: candidate-${{ matrix.id }}
@@ -72,9 +73,20 @@ jobs:
           pattern: candidate-*
           path: dist
           merge-multiple: true
-      - run: cargo run --locked --release -- check release.tsv dist
+      - run: cargo run --locked --release -- check --strict-inventory release.tsv dist
       - name: Seal checked artifacts
         run: python scripts/release-assets.py write dist
+      - name: Check exact sealed inventory, with an extra-entry negative control
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(check --strict-inventory --companion=SHA256SUMS.txt release.tsv dist)
+          target/release/packwitness "${args[@]}"
+          touch dist/unrelated.zip
+          status=0
+          target/release/packwitness "${args[@]}" || status=$?
+          test "$status" = 1
+          rm dist/unrelated.zip
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: verified-release-files

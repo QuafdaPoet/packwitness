@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Opt in to exact top-level staging inventory checks in the CLI and composite Action, including explicit presence-only companion files.
+
 ## 0.1.1
 
 - Check two-slice x86_64 + aarch64 universal Mach-O, including exact slice ranges and inner headers.

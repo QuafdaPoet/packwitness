@@ -12,7 +12,7 @@ pub struct Rule {
     pub architecture: String,
 }
 
-fn safe_component(part: &str) -> bool {
+pub(crate) fn safe_component(part: &str) -> bool {
     if part.is_empty()
         || part.len() > 255
         || part.starts_with(' ')

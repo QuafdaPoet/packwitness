@@ -1,0 +1,46 @@
+name: Published Action smoke test
+on:
+  pull_request:
+    paths: [README.md, .github/workflows/published-action-smoke.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  published-action:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Stage a known release ZIP without checking out source
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir dist
+          curl --fail --silent --show-error --location --max-time 60 \
+            'https://github.com/QuafdaPoet/packwitness/releases/download/v0.1.2/packwitness-linux-x64.zip' \
+            --output dist/packwitness-linux-x64.zip
+          printf '%s  %s\n' 4c9f97a094538967236b4a3228e166c4daf44726446ff2982677a223468da000 dist/packwitness-linux-x64.zip |
+            tee dist/SHA256SUMS.txt | sha256sum --check
+          printf 'asset\tmember\tformat\tarchitecture\npackwitness-linux-x64.zip\tpackwitness\telf\tx86_64\n' > release.tsv
+      - name: Accept the sealed exact inventory
+        uses: QuafdaPoet/packwitness@c18e5d226c3f06771f345cc04e8d81e5bafc8805 # v0.1.2
+        with:
+          manifest: release.tsv
+          asset-directory: dist
+          strict-inventory: 'true'
+          companions: SHA256SUMS.txt
+      - name: Add an undeclared staging entry
+        shell: bash
+        run: touch dist/unrelated.zip
+      - name: Reject the extra ZIP with strict inventory
+        id: strict-extra
+        continue-on-error: true
+        uses: QuafdaPoet/packwitness@c18e5d226c3f06771f345cc04e8d81e5bafc8805 # v0.1.2
+        with:
+          manifest: release.tsv
+          asset-directory: dist
+          strict-inventory: 'true'
+          companions: SHA256SUMS.txt
+      - name: Require rejection
+        shell: bash
+        env:
+          STRICT_OUTCOME: ${{ steps.strict-extra.outcome }}
+        run: test "$STRICT_OUTCOME" = failure

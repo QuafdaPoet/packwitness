@@ -55,10 +55,7 @@ or read by the inventory scan; it does not verify the contents of companions.
 Keep the trusted TSV outside the staging directory. The scan is limited to
 1,024 entries and fails closed if it cannot complete.
 
-In the composite Action at a revision containing this feature, set
-`strict-inventory: 'true'` and optionally `companions` to a newline-separated
-list of required filenames. The older SHA pinned in the example below does not
-yet offer these inputs.
+The example below enables strict inventory in the composite Action.
 
 Strict JSON reports add an `inventory` object with `status`, `expected` (the
 number of unique expected names), and `errors` (each with `code`, `message`
@@ -83,11 +80,17 @@ permissions:
 # In the collecting job's steps, after staging the finished archives:
 steps:
   - name: Check finished artifacts
-    uses: QuafdaPoet/packwitness@bedd417e369d2b4f97425eb58b40031d0d8a92d0 # v0.1.1
+    uses: QuafdaPoet/packwitness@c18e5d226c3f06771f345cc04e8d81e5bafc8805 # v0.1.2
     with:
       manifest: release.tsv
       asset-directory: dist
+      strict-inventory: 'true'
 ```
+
+If you seal the staging directory before this step, list required non-binary
+files in the newline-separated `companions` input, such as
+`companions: SHA256SUMS.txt`. That checks their presence, not their contents.
+Omit `strict-inventory` to check declared binaries without rejecting extras.
 
 When upgrading the action, pin the full commit SHA you reviewed. Use a
 trusted manifest, not one copied from the archive. Both paths may be absolute

@@ -100,6 +100,19 @@ Cargo config files in the build directory and its ancestors rather than
 silently loading those settings. It is not a sandbox for untrusted runners,
 toolchains, job environment variables, or workflows.
 
+### Using a Rust release packager
+
+The [interoperability smoke workflow](.github/workflows/rust-packager-smoke.yml)
+shows a no-upload trial with [taiki-e/upload-rust-binary-action](https://github.com/taiki-e/upload-rust-binary-action):
+build one Linux x64 CLI using `dry-run: 'true'`, stage the produced TAR.GZ,
+and verify its expected member and architecture. The workflow also checks
+that changing only the expected CPU to ARM64 rejects the unchanged archive.
+
+For a production gate, separate packaging from publishing. Verify the exact
+staged bytes and upload those same bytes only on success. Do not put a
+pre-publish check after an action that has already uploaded its assets, or
+rebuild the package after verification.
+
 ## Machine-readable output
 
 ```sh

@@ -1,0 +1,76 @@
+name: Rust packaging interoperability
+on:
+  pull_request:
+    paths: [README.md, .github/workflows/rust-packager-smoke.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  dry-run-package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Create a fresh dependency-free CLI without checking out source
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo init --bin --vcs none --name witness-fixture .
+          cargo generate-lockfile --offline
+      - name: Package with the upstream Rust release action, without uploading
+        id: package
+        uses: taiki-e/upload-rust-binary-action@65ac4638d8fc11a4a41e95fa01280518c70ceb78
+        with:
+          bin: witness-fixture
+          archive: witness-fixture-linux-x64
+          target: x86_64-unknown-linux-gnu
+          tar: unix
+          zip: none
+          leading-dir: 'false'
+          locked: 'true'
+          build-tool: cargo
+          dry-run: 'true'
+          dry-run-intended: 'true'
+      - name: Stage exactly the output archive and declare its expected CPU
+        shell: bash
+        env:
+          ARCHIVE: ${{ steps.package.outputs.tar }}
+        run: |
+          set -euo pipefail
+          test "$ARCHIVE" = witness-fixture-linux-x64.tar.gz
+          test "$(tar -tzf "$ARCHIVE")" = witness-fixture
+          mkdir dist
+          mv -- "$ARCHIVE" dist/
+          sha256sum "dist/$ARCHIVE" > archive.sha256
+          printf 'asset\tmember\tformat\tarchitecture\n%s\twitness-fixture\telf\tx86_64\n' "$ARCHIVE" > release.tsv
+          printf 'asset\tmember\tformat\tarchitecture\n%s\twitness-fixture\telf\taarch64\n' "$ARCHIVE" > wrong-cpu.tsv
+      - name: Verify the new archive with the published PackWitness Action
+        uses: QuafdaPoet/packwitness@c18e5d226c3f06771f345cc04e8d81e5bafc8805 # v0.1.2
+        with:
+          manifest: release.tsv
+          asset-directory: dist
+          strict-inventory: 'true'
+      - name: Require the exact mismatch using the checksum-pinned released CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          tool_dir="$(mktemp -d "$RUNNER_TEMP/packwitness-cli.XXXXXXXX")"
+          curl --fail --silent --show-error --location --max-time 60 \
+            'https://github.com/QuafdaPoet/packwitness/releases/download/v0.1.2/packwitness-linux-x64.zip' \
+            --output "$tool_dir/tool.zip"
+          printf '%s  %s\n' 4c9f97a094538967236b4a3228e166c4daf44726446ff2982677a223468da000 "$tool_dir/tool.zip" | sha256sum --check
+          unzip -p "$tool_dir/tool.zip" packwitness > "$tool_dir/packwitness"
+          chmod +x "$tool_dir/packwitness"
+          status=0
+          "$tool_dir/packwitness" check --json --strict-inventory wrong-cpu.tsv dist > "$tool_dir/report.json" || status=$?
+          cat "$tool_dir/report.json"
+          test "$status" = 1
+          jq -e '
+            .outcome == "fail" and
+            .summary.total == 1 and .summary.failed == 1 and
+            .inventory.status == "pass" and
+            .results[0].error.code == "header_mismatch" and
+            .results[0].expected == {"format":"elf","architecture":"aarch64"} and
+            .results[0].actual.format == "elf" and
+            .results[0].actual.architectures == ["x86_64"]
+          ' "$tool_dir/report.json"
+          sha256sum --check archive.sha256

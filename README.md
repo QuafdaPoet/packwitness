@@ -113,6 +113,38 @@ staged bytes and upload those same bytes only on success. Do not put a
 pre-publish check after an action that has already uploaded its assets, or
 rebuild the package after verification.
 
+### Checking native npm packages
+
+A native Node.js addon (`.node`) is also a binary. PackWitness can inspect
+ordinary gzip TAR packages (including `.tgz` files from `npm pack`) without
+installing the package or loading its addon. In a release job, stage the
+finished tarballs, declare the exact addon member for each intended CPU, and
+gate publication on a successful check.
+
+For example, the following manifest matches the published Linux packages
+of [SWC 1.16.32](https://www.npmjs.com/package/@swc/core/v/1.16.32):
+
+```tsv
+asset	member	format	architecture
+core-linux-x64-gnu-1.16.32.tgz	package/swc.linux-x64-gnu.node	elf	x86_64
+core-linux-arm64-gnu-1.16.32.tgz	package/swc.linux-arm64-gnu.node	elf	aarch64
+```
+
+```sh
+packwitness check --strict-inventory --json release.tsv dist/
+```
+
+Both official tarballs passed with PackWitness v0.1.2; changing only the
+first expected CPU to ARM64 failed with `header_mismatch`. This was an
+independent read-only test, not a SWC defect or integration. For your own
+packages, publish the same checked tarball, not a subsequent repack of the
+source directory. Keep the manifest outside `dist/`.
+
+This checks the selected ELF header, not Node ABI, libc compatibility,
+`package.json` platform declarations, or registry provenance. Packages
+using unsupported TAR extensions or exceeding the archive budgets fail
+closed; large native packages may exceed the 256 MiB expanded TAR limit.
+
 ## Machine-readable output
 
 ```sh
